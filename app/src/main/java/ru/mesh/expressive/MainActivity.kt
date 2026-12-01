@@ -3,13 +3,11 @@ package ru.mesh.expressive
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
-import kotlin.math.roundToInt
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,28 +21,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.*
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.foundation.border
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -52,15 +43,13 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import androidx.lifecycle.viewmodel.compose.viewModel
+import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
 import ru.mesh.expressive.data.local.SessionManager
 import ru.mesh.expressive.data.repository.MeshRepository
-import ru.mesh.expressive.ui.components.TokenRefreshOverlay
 import ru.mesh.expressive.ui.components.ReAuthDialog
-
-import ru.mesh.expressive.ui.components.expressiveBounceClick
+import ru.mesh.expressive.ui.components.TokenRefreshOverlay
 import ru.mesh.expressive.ui.screens.*
 import ru.mesh.expressive.ui.theme.*
 import ru.mesh.expressive.ui.viewmodel.MainTab
@@ -83,6 +72,7 @@ class MainActivity : ComponentActivity() {
             vm.handleAuthDeepLink(uri)
         }
     }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -321,15 +311,21 @@ fun MeshMainApp(
 
     var isDockClickAnimating by remember { mutableStateOf(false) }
 
-    // Sync pager when currentTab changes (e.g. from drawer or external navigation)
     LaunchedEffect(currentTab, dockTabs) {
         val targetIndex = dockTabs.indexOf(currentTab)
         if (targetIndex >= 0 && pagerState.currentPage != targetIndex && !isDockClickAnimating) {
-            pagerState.scrollToPage(targetIndex)
+            isDockClickAnimating = true
+            try {
+                pagerState.animateScrollToPage(
+                    page = targetIndex,
+                    animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f)
+                )
+            } finally {
+                isDockClickAnimating = false
+            }
         }
     }
 
-    // Real-time zero-lag sync when user swipes between tabs
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.settledPage }.collect { page ->
             if (!isDockClickAnimating && !isBackCompleting && page in dockTabs.indices) {
@@ -419,6 +415,7 @@ fun MeshMainApp(
     var menuTargetRect by remember { mutableStateOf<Rect?>(null) }
     var profileTargetRect by remember { mutableStateOf<Rect?>(null) }
     var dockTargetRect by remember { mutableStateOf<Rect?>(null) }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -427,8 +424,6 @@ fun MeshMainApp(
         val widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val heightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
         val g = ru.mesh.expressive.ui.components.PredictiveBackPhysics.interpolateGesture(predictiveBackProgress)
-        // Начало жеста: от края пальца (слева -> вправо +1f, справа -> влево -1f).
-        // После отпускания (commit): уходит обратно за край, от которого свайпали (справа -> +widthPx, слева -> -widthPx).
         val gestureDir = if (predictiveBackEdge == 0) 1f else -1f
         val commitDir = -gestureDir
 
@@ -460,7 +455,6 @@ fun MeshMainApp(
         )
         val finalCornerDp = (32f * (g + commitBackProgress * (1f - g))).dp
 
-        // Параллакс заднего экрана с противоположной от commitDir стороны (-commitDir * 0.35f -> 0f)
         val activeDir = if (isBackCompleting) commitDir else gestureDir
         val finalEnteringOffsetX = -activeDir * (widthPx - kotlin.math.abs(finalClosingOffsetX)) *
             ru.mesh.expressive.ui.components.PredictiveBackPhysics.BACK_PARALLAX_FACTOR
@@ -572,474 +566,656 @@ fun MeshMainApp(
         }
 
         Box(modifier = baseLayerModifier) {
-        ModalNavigationDrawer(
-            drawerState = drawerState,
-            gesturesEnabled = !isScrubbing,
-            scrimColor = if (isScrubbing) Color.Transparent else DrawerDefaults.scrimColor,
-            drawerContent = {
-                ModalDrawerSheet(
-                    modifier = Modifier
-                        .width(320.dp)
-                        .fillMaxHeight(),
-                    drawerContainerColor = if (isScrubbing) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 1f)
-                ) {
-                    Box(
+            ModalNavigationDrawer(
+                drawerState = drawerState,
+                gesturesEnabled = !isScrubbing,
+                scrimColor = if (isScrubbing) Color.Transparent else DrawerDefaults.scrimColor,
+                drawerContent = {
+                    ModalDrawerSheet(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .pointerInput(allScrubEntries) {
-                                detectDragGesturesAfterLongPress(
-                                    onDragStart = { offset ->
-                                        isScrubbing = true
-                                        scrubY = offset.y
-                                        val entry = findEntryAtY(offset.y)
-                                        currentScrubbedTab = entry?.tab
-                                        entry?.let {
-                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                            viewModel.selectTab(it.tab)
-                                        }
-                                    },
-                                    onDrag = { change, dragAmount ->
-                                        change.consume()
-                                        scrubY += dragAmount.y
-                                        val entry = findEntryAtY(scrubY)
-                                        if (entry != null && entry.tab != currentScrubbedTab) {
-                                            currentScrubbedTab = entry.tab
-                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                            viewModel.selectTab(entry.tab)
-                                        }
-                                    },
-                                    onDragEnd = {
-                                        isScrubbing = false
-                                        currentScrubbedTab = null
-                                        coroutineScope.launch { drawerState.close() }
-                                    },
-                                    onDragCancel = {
-                                        isScrubbing = false
-                                        currentScrubbedTab = null
-                                        coroutineScope.launch { drawerState.close() }
-                                    }
-                                )
-                            }
+                            .width(320.dp)
+                            .fillMaxHeight(),
+                        drawerContainerColor = if (isScrubbing) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 1f)
                     ) {
-                        // Standard drawer content (fades to alpha 0 when scrubbing)
-                        Column(
+                        Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .graphicsLayer { alpha = if (isScrubbing) 0f else 1f }
-                                .verticalScroll(rememberScrollState())
+                                .pointerInput(allScrubEntries) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = { offset ->
+                                            isScrubbing = true
+                                            scrubY = offset.y
+                                            val entry = findEntryAtY(offset.y)
+                                            currentScrubbedTab = entry?.tab
+                                            entry?.let {
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                viewModel.selectTab(it.tab)
+                                            }
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            scrubY += dragAmount.y
+                                            val entry = findEntryAtY(scrubY)
+                                            if (entry != null && entry.tab != currentScrubbedTab) {
+                                                currentScrubbedTab = entry.tab
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                viewModel.selectTab(entry.tab)
+                                            }
+                                        },
+                                        onDragEnd = {
+                                            isScrubbing = false
+                                            currentScrubbedTab = null
+                                            coroutineScope.launch { drawerState.close() }
+                                        },
+                                        onDragCancel = {
+                                            isScrubbing = false
+                                            currentScrubbedTab = null
+                                            coroutineScope.launch { drawerState.close() }
+                                        }
+                                    )
+                                }
                         ) {
-                            Spacer(modifier = Modifier.height(16.dp))
-
-                            // Profile Header Card
-                            Card(
+                            Column(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 6.dp)
-                                    .clickable {
-                                        viewModel.selectTab(MainTab.SETTINGS)
-                                        coroutineScope.launch { drawerState.close() }
-                                    },
-                                shape = ExpressiveCardShape,
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+                                    .fillMaxSize()
+                                    .graphicsLayer { alpha = if (isScrubbing) 0f else 1f }
+                                    .verticalScroll(rememberScrollState())
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                Spacer(modifier = Modifier.height(16.dp))
+
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                                        .clickable {
+                                            viewModel.selectTab(MainTab.SETTINGS)
+                                            coroutineScope.launch { drawerState.close() }
+                                        },
+                                    shape = ExpressiveCardShape,
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(52.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.primaryContainer),
-                                        contentAlignment = Alignment.Center
+                                    Row(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        if (!profile.avatarUrl.isNullOrBlank()) {
-                                            AsyncImage(
-                                                model = profile.avatarUrl,
-                                                contentDescription = "Аватар",
-                                                modifier = Modifier.fillMaxSize(),
-                                                contentScale = ContentScale.Crop
-                                            )
-                                        } else {
-                                            val initials = "${profile.firstName.firstOrNull() ?: 'М'}${profile.lastName.firstOrNull() ?: 'Э'}"
+                                        Box(
+                                            modifier = Modifier
+                                                .size(52.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.primaryContainer),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (!profile.avatarUrl.isNullOrBlank()) {
+                                                AsyncImage(
+                                                    model = profile.avatarUrl,
+                                                    contentDescription = "Аватар",
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    contentScale = ContentScale.Crop
+                                                )
+                                            } else {
+                                                val initials = "${profile.firstName.firstOrNull() ?: 'М'}${profile.lastName.firstOrNull() ?: 'Э'}"
+                                                Text(
+                                                    text = initials,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(14.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = initials,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                text = "${profile.firstName} ${profile.lastName}",
                                                 style = MaterialTheme.typography.titleMedium,
                                                 fontWeight = FontWeight.Bold
                                             )
-                                        }
-                                    }
-                                    Spacer(modifier = Modifier.width(14.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "${profile.firstName} ${profile.lastName}",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            text = if (profile.className.isNotBlank()) "${profile.className} • МЭШ" else "МЭШ",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    if (activeGpa > 0.0) {
-                                        Surface(
-                                            shape = PillShape,
-                                            color = MaterialTheme.colorScheme.primaryContainer
-                                        ) {
                                             Text(
-                                                text = String.format(java.util.Locale.US, "%.2f", activeGpa),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                text = if (profile.className.isNotBlank()) "${profile.className} • МЭШ" else "МЭШ",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
+                                        if (activeGpa > 0.0) {
+                                            Surface(
+                                                shape = PillShape,
+                                                color = MaterialTheme.colorScheme.primaryContainer
+                                            ) {
+                                                Text(
+                                                    text = String.format(java.util.Locale.US, "%.2f", activeGpa),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
-                            }
 
-                            Spacer(modifier = Modifier.height(10.dp))
+                                Spacer(modifier = Modifier.height(10.dp))
 
-                            if (filteredCollegeServices.isNotEmpty()) {
-                                Text(
-                                    text = "КОЛЛЕДЖ",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(start = 24.dp, top = 8.dp, bottom = 4.dp)
-                                )
-                                filteredCollegeServices.forEach { entry ->
-                                    DrawerMenuItem(
-                                        icon = entry.icon,
-                                        label = entry.label,
-                                        isSelected = currentTab == entry.tab,
-                                        modifier = Modifier.onGloballyPositioned { coords ->
-                                            itemYMap[entry.tab] = coords.boundsInRoot().top + coords.size.height / 2f
-                                        },
-                                        onClick = {
-                                            viewModel.selectTab(entry.tab)
-                                            coroutineScope.launch { drawerState.close() }
-                                        }
+                                if (filteredCollegeServices.isNotEmpty()) {
+                                    Text(
+                                        text = "КОЛЛЕДЖ",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(start = 24.dp, top = 8.dp, bottom = 4.dp)
                                     )
-                                }
-
-                                Spacer(modifier = Modifier.height(8.dp))
-                            }
-
-                            if (filteredSchoolServices.isNotEmpty()) {
-                                // Category: Школьные сервисы
-                                Text(
-                                    text = "ШКОЛЬНЫЕ СЕРВИСЫ",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(start = 24.dp, top = 8.dp, bottom = 4.dp)
-                                )
-                                filteredSchoolServices.forEach { entry ->
-                                    DrawerMenuItem(
-                                        icon = entry.icon,
-                                        label = entry.label,
-                                        isSelected = currentTab == entry.tab,
-                                        modifier = Modifier.onGloballyPositioned { coords ->
-                                            itemYMap[entry.tab] = coords.boundsInRoot().top + coords.size.height / 2f
-                                        },
-                                        onClick = {
-                                            viewModel.selectTab(entry.tab)
-                                            coroutineScope.launch { drawerState.close() }
-                                        }
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.height(8.dp))
-                            }
-
-                            if (filteredAchievementServices.isNotEmpty()) {
-                                // Category: Активность и награды
-                                Text(
-                                    text = "АКТИВНОСТЬ И НАГРАДЫ",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(start = 24.dp, top = 8.dp, bottom = 4.dp)
-                                )
-                                filteredAchievementServices.forEach { entry ->
-                                    DrawerMenuItem(
-                                        icon = entry.icon,
-                                        label = entry.label,
-                                        isSelected = currentTab == entry.tab,
-                                        modifier = Modifier.onGloballyPositioned { coords ->
-                                            itemYMap[entry.tab] = coords.boundsInRoot().top + coords.size.height / 2f
-                                        },
-                                        onClick = {
-                                            viewModel.selectTab(entry.tab)
-                                            coroutineScope.launch { drawerState.close() }
-                                        }
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.height(12.dp))
-                            }
-
-                            HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp))
-                            Spacer(modifier = Modifier.height(4.dp))
-
-                            // Category: Система
-                            Text(
-                                text = "СИСТЕМА",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(start = 24.dp, top = 8.dp, bottom = 4.dp)
-                            )
-                            filteredSystemServices.forEach { entry ->
-                                DrawerMenuItem(
-                                    icon = entry.icon,
-                                    label = entry.label,
-                                    isSelected = currentTab == entry.tab,
-                                    modifier = Modifier.onGloballyPositioned { coords ->
-                                        itemYMap[entry.tab] = coords.boundsInRoot().top + coords.size.height / 2f
-                                    },
-                                    onClick = {
-                                        viewModel.selectTab(entry.tab)
-                                        coroutineScope.launch { drawerState.close() }
+                                    filteredCollegeServices.forEach { entry ->
+                                        DrawerMenuItem(
+                                            icon = entry.icon,
+                                            label = entry.label,
+                                            isSelected = currentTab == entry.tab,
+                                            modifier = Modifier.onGloballyPositioned { coords ->
+                                                itemYMap[entry.tab] = coords.boundsInRoot().top + coords.size.height / 2f
+                                            },
+                                            onClick = {
+                                                viewModel.selectTab(entry.tab)
+                                                coroutineScope.launch { drawerState.close() }
+                                            }
+                                        )
                                     }
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                }
+
+                                if (filteredSchoolServices.isNotEmpty()) {
+                                    Text(
+                                        text = "ШКОЛЬНЫЕ СЕРВИСЫ",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(start = 24.dp, top = 8.dp, bottom = 4.dp)
+                                    )
+                                    filteredSchoolServices.forEach { entry ->
+                                        DrawerMenuItem(
+                                            icon = entry.icon,
+                                            label = entry.label,
+                                            isSelected = currentTab == entry.tab,
+                                            modifier = Modifier.onGloballyPositioned { coords ->
+                                                itemYMap[entry.tab] = coords.boundsInRoot().top + coords.size.height / 2f
+                                            },
+                                            onClick = {
+                                                viewModel.selectTab(entry.tab)
+                                                coroutineScope.launch { drawerState.close() }
+                                            }
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                }
+
+                                if (filteredAchievementServices.isNotEmpty()) {
+                                    Text(
+                                        text = "АКТИВНОСТЬ И НАГРАДЫ",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(start = 24.dp, top = 8.dp, bottom = 4.dp)
+                                    )
+                                    filteredAchievementServices.forEach { entry ->
+                                        DrawerMenuItem(
+                                            icon = entry.icon,
+                                            label = entry.label,
+                                            isSelected = currentTab == entry.tab,
+                                            modifier = Modifier.onGloballyPositioned { coords ->
+                                                itemYMap[entry.tab] = coords.boundsInRoot().top + coords.size.height / 2f
+                                            },
+                                            onClick = {
+                                                viewModel.selectTab(entry.tab)
+                                                coroutineScope.launch { drawerState.close() }
+                                            }
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                }
+
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp))
+                                Spacer(modifier = Modifier.height(4.dp))
+
+                                Text(
+                                    text = "СИСТЕМА",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(start = 24.dp, top = 8.dp, bottom = 4.dp)
                                 )
+                                filteredSystemServices.forEach { entry ->
+                                    DrawerMenuItem(
+                                        icon = entry.icon,
+                                        label = entry.label,
+                                        isSelected = currentTab == entry.tab,
+                                        modifier = Modifier.onGloballyPositioned { coords ->
+                                            itemYMap[entry.tab] = coords.boundsInRoot().top + coords.size.height / 2f
+                                        },
+                                        onClick = {
+                                            viewModel.selectTab(entry.tab)
+                                            coroutineScope.launch { drawerState.close() }
+                                        }
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.height(20.dp))
                             }
 
-                            Spacer(modifier = Modifier.height(20.dp))
-                        }
-
-                        // Floating Scrub Peek HUD
-                        if (isScrubbing && currentScrubbedTab != null) {
-                            val activeEntry = allScrubEntries.find { it.tab == currentScrubbedTab }
-                            if (activeEntry != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(horizontal = 24.dp)
-                                ) {
-                                    Row(
+                            if (isScrubbing && currentScrubbedTab != null) {
+                                val activeEntry = allScrubEntries.find { it.tab == currentScrubbedTab }
+                                if (activeEntry != null) {
+                                    Box(
                                         modifier = Modifier
-                                            .offset {
+                                            .fillMaxSize()
+                                            .padding(horizontal = 24.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.offset {
                                                 IntOffset(
                                                     x = 16.dp.roundToPx(),
                                                     y = (scrubY - 24.dp.toPx()).toInt().coerceIn(60, 2000)
                                                 )
                                             },
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = activeEntry.icon,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(36.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(14.dp))
-                                        Text(
-                                            text = activeEntry.label,
-                                            style = MaterialTheme.typography.headlineSmall,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        ) {
-        val isSnowEnabled by viewModel.isSnowEnabled.collectAsState()
-        val snowModeKey by viewModel.snowMode.collectAsState()
-        val snowOverCards by viewModel.snowOverCards.collectAsState()
-        val snowShapeKey by viewModel.snowShape.collectAsState()
-        val snowCustomCount by viewModel.snowCustomCount.collectAsState()
-        val snowCustomSpeed by viewModel.snowCustomSpeed.collectAsState()
-        val snowCustomWind by viewModel.snowCustomWind.collectAsState()
-        val snowCustomSize by viewModel.snowCustomSize.collectAsState()
-        val snowMode = remember(snowModeKey) { ru.mesh.expressive.ui.components.SnowMode.fromKey(snowModeKey) }
-        val snowShape = remember(snowShapeKey) { ru.mesh.expressive.ui.components.SnowShape.fromKey(snowShapeKey) }
-
-        Scaffold(
-            topBar = {
-                if (currentTab != MainTab.AUTH) {
-                    Surface(
-                        shape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        shadowElevation = 3.dp,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Box(modifier = Modifier.fillMaxWidth()) {
-                            if (isSnowEnabled && (snowMode == ru.mesh.expressive.ui.components.SnowMode.HEADER || !snowOverCards)) {
-                                ru.mesh.expressive.ui.components.SnowfallOverlay(
-                                    mode = snowMode,
-                                    shape = snowShape,
-                                    customCount = snowCustomCount,
-                                    customSpeed = snowCustomSpeed,
-                                    customWind = snowCustomWind,
-                                    customSizeScale = snowCustomSize,
-                                    modifier = Modifier.matchParentSize()
-                                )
-                            }
-                            CenterAlignedTopAppBar(
-                            title = {
-                                Text(
-                                    text = when (currentTab) {
-                                        MainTab.DASHBOARD -> "Дневник МЭШ"
-                                        MainTab.SCHEDULE -> "Расписание"
-                                        MainTab.HOMEWORK -> "Задания"
-                                        MainTab.MARKS -> "Оценки"
-                                        MainTab.EXAMS -> "Портфолио и Экзамены"
-                                        MainTab.PORTFOLIO -> "Портфолио и Экзамены"
-                                        MainTab.GIFTS -> "Подарки и Звезды"
-                                        MainTab.CLASSMATES -> "Мой класс"
-                                        MainTab.CIRCLES -> "Кружки и секции"
-                                        MainTab.SOFT_SKILLS -> "Учебные навыки"
-                                        MainTab.RATING -> "Рейтинг"
-                                        MainTab.ATTENDANCE -> "Посещаемость"
-                                        MainTab.MEALS -> "Москвёнок"
-                                        MainTab.EVENTS_FEED -> "Лента событий"
-                                        MainTab.GRADEBOOK -> "Зачетная книжка"
-                                        MainTab.STUDENT_CARD -> "Студенческий билет"
-                                        MainTab.SETTINGS -> "Настройки"
-                                        MainTab.AUTH -> "Авторизация"
-                                    },
-                                    fontWeight = FontWeight.Bold,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                                )
-                            },
-                            navigationIcon = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(
-                                        onClick = { coroutineScope.launch { drawerState.open() } },
-                                        modifier = Modifier.onGloballyPositioned { menuTargetRect = it.boundsInRoot() }
-                                    ) {
-                                        Icon(Icons.Rounded.Menu, contentDescription = "Меню")
-                                    }
-                                    if (searchPlacement == "HEADER_LEFT") {
-                                        IconButton(
-                                            onClick = {
-                                                searchQuery = ""
-                                                isSearchOpen = true
-                                            }
-                                        ) {
-                                            Icon(Icons.Rounded.Search, contentDescription = "Поиск")
-                                        }
-                                    }
-                                    if (eventsFeedPlacement == "HEADER_LEFT") {
-                                        IconButton(
-                                            onClick = { viewModel.selectTab(MainTab.EVENTS_FEED) }
-                                        ) {
-                                            Icon(Icons.Rounded.Notifications, contentDescription = "Лента событий")
-                                        }
-                                    }
-                                }
-                            },
-                            actions = {
-                                val isOffline by viewModel.isOffline.collectAsState()
-                                if (isOffline) {
-                                    Surface(
-                                        shape = PillShape,
-                                        color = MaterialTheme.colorScheme.errorContainer,
-                                        modifier = Modifier.padding(end = 6.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Icon(
-                                                Icons.Rounded.CloudOff,
+                                                imageVector = activeEntry.icon,
                                                 contentDescription = null,
-                                                modifier = Modifier.size(13.dp),
-                                                tint = MaterialTheme.colorScheme.onErrorContainer
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(
-                                                "Офлайн",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onErrorContainer
-                                            )
-                                        }
-                                    }
-                                }
-
-                                if (searchPlacement == "HEADER_RIGHT") {
-                                    IconButton(
-                                        onClick = {
-                                            searchQuery = ""
-                                            isSearchOpen = true
-                                        }
-                                    ) {
-                                        Icon(Icons.Rounded.Search, contentDescription = "Поиск")
-                                    }
-                                }
-
-                                if (eventsFeedPlacement == "HEADER_PROFILE_LEFT") {
-                                    IconButton(
-                                        onClick = { viewModel.selectTab(MainTab.EVENTS_FEED) }
-                                    ) {
-                                        Icon(Icons.Rounded.Notifications, contentDescription = "Лента событий")
-                                    }
-                                }
-
-                                IconButton(
-                                    onClick = { viewModel.selectTab(MainTab.SETTINGS) },
-                                    modifier = Modifier.onGloballyPositioned { profileTargetRect = it.boundsInRoot() }
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.primaryContainer),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (!profile.avatarUrl.isNullOrBlank()) {
-                                            AsyncImage(
-                                                model = profile.avatarUrl,
-                                                contentDescription = "Аватар",
-                                                modifier = Modifier.fillMaxSize(),
-                                                contentScale = ContentScale.Crop
-                                            )
-                                        } else if (profile.firstName.isNotBlank() && profile.lastName.isNotBlank()) {
-                                            val initials = "${profile.firstName.first()}${profile.lastName.first()}"
-                                            Text(
-                                                text = initials,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = Icons.Rounded.AccountCircle,
-                                                contentDescription = "Профиль",
                                                 tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(26.dp)
+                                                modifier = Modifier.size(36.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(14.dp))
+                                            Text(
+                                                text = activeEntry.label,
+                                                style = MaterialTheme.typography.headlineSmall,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = MaterialTheme.colorScheme.primary
                                             )
                                         }
                                     }
                                 }
-                            },
-                            colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                                containerColor = Color.Transparent
-                            )
-                        )
+                            }
                         }
                     }
                 }
-            },
-            containerColor = MaterialTheme.colorScheme.surface
-        ) { paddingValues ->
-            val topPad = if (currentTab == MainTab.AUTH) 0.dp else paddingValues.calculateTopPadding()
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = topPad)
             ) {
-                if (isSnowEnabled && !snowOverCards && snowMode != ru.mesh.expressive.ui.components.SnowMode.HEADER && currentTab != MainTab.AUTH) {
+                val isSnowEnabled by viewModel.isSnowEnabled.collectAsState()
+                val snowModeKey by viewModel.snowMode.collectAsState()
+                val snowOverCards by viewModel.snowOverCards.collectAsState()
+                val snowShapeKey by viewModel.snowShape.collectAsState()
+                val snowCustomCount by viewModel.snowCustomCount.collectAsState()
+                val snowCustomSpeed by viewModel.snowCustomSpeed.collectAsState()
+                val snowCustomWind by viewModel.snowCustomWind.collectAsState()
+                val snowCustomSize by viewModel.snowCustomSize.collectAsState()
+                val snowMode = remember(snowModeKey) { ru.mesh.expressive.ui.components.SnowMode.fromKey(snowModeKey) }
+                val snowShape = remember(snowShapeKey) { ru.mesh.expressive.ui.components.SnowShape.fromKey(snowShapeKey) }
+
+                Scaffold(
+                    topBar = {
+                        if (currentTab != MainTab.AUTH) {
+                            Surface(
+                                shape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                shadowElevation = 3.dp,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    if (isSnowEnabled && (snowMode == ru.mesh.expressive.ui.components.SnowMode.HEADER || !snowOverCards)) {
+                                        ru.mesh.expressive.ui.components.SnowfallOverlay(
+                                            mode = snowMode,
+                                            shape = snowShape,
+                                            customCount = snowCustomCount,
+                                            customSpeed = snowCustomSpeed,
+                                            customWind = snowCustomWind,
+                                            customSizeScale = snowCustomSize,
+                                            modifier = Modifier.matchParentSize()
+                                        )
+                                    }
+                                    CenterAlignedTopAppBar(
+                                        title = {
+                                            AnimatedContent(
+                                                targetState = currentTab,
+                                                transitionSpec = {
+                                                    (fadeIn(animationSpec = tween(220)) +
+                                                        slideInVertically(animationSpec = spring(dampingRatio = 0.85f, stiffness = 450f)) { it / 3 }) togetherWith
+                                                    (fadeOut(animationSpec = tween(160)) +
+                                                        slideOutVertically(animationSpec = tween(160)) { -it / 3 })
+                                                },
+                                                label = "TopBarTitleAnim"
+                                            ) { targetTab ->
+                                                Text(
+                                                    text = tabTitle(targetTab),
+                                                    fontWeight = FontWeight.Bold,
+                                                    style = MaterialTheme.typography.titleLarge,
+                                                    maxLines = 1,
+                                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        },
+                                        navigationIcon = {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                IconButton(
+                                                    onClick = { coroutineScope.launch { drawerState.open() } },
+                                                    modifier = Modifier.onGloballyPositioned { menuTargetRect = it.boundsInRoot() }
+                                                ) {
+                                                    Icon(Icons.Rounded.Menu, contentDescription = "Меню")
+                                                }
+                                                if (searchPlacement == "HEADER_LEFT") {
+                                                    IconButton(
+                                                        onClick = {
+                                                            searchQuery = ""
+                                                            isSearchOpen = true
+                                                        }
+                                                    ) {
+                                                        Icon(Icons.Rounded.Search, contentDescription = "Поиск")
+                                                    }
+                                                }
+                                                if (eventsFeedPlacement == "HEADER_LEFT") {
+                                                    IconButton(
+                                                        onClick = { viewModel.selectTab(MainTab.EVENTS_FEED) }
+                                                    ) {
+                                                        Icon(Icons.Rounded.Notifications, contentDescription = "Лента событий")
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        actions = {
+                                            val isOffline by viewModel.isOffline.collectAsState()
+                                            if (isOffline) {
+                                                Surface(
+                                                    shape = PillShape,
+                                                    color = MaterialTheme.colorScheme.errorContainer,
+                                                    modifier = Modifier.padding(end = 6.dp)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Rounded.CloudOff,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(13.dp),
+                                                            tint = MaterialTheme.colorScheme.onErrorContainer
+                                                        )
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text(
+                                                            "Офлайн",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                                        )
+                                                    }
+                                                }
+                                            }
+
+                                            if (searchPlacement == "HEADER_RIGHT") {
+                                                IconButton(
+                                                    onClick = {
+                                                        searchQuery = ""
+                                                        isSearchOpen = true
+                                                    }
+                                                ) {
+                                                    Icon(Icons.Rounded.Search, contentDescription = "Поиск")
+                                                }
+                                            }
+
+                                            if (eventsFeedPlacement == "HEADER_PROFILE_LEFT") {
+                                                IconButton(
+                                                    onClick = { viewModel.selectTab(MainTab.EVENTS_FEED) }
+                                                ) {
+                                                    Icon(Icons.Rounded.Notifications, contentDescription = "Лента событий")
+                                                }
+                                            }
+
+                                            IconButton(
+                                                onClick = { viewModel.selectTab(MainTab.SETTINGS) },
+                                                modifier = Modifier.onGloballyPositioned { profileTargetRect = it.boundsInRoot() }
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(36.dp)
+                                                        .clip(CircleShape)
+                                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    if (!profile.avatarUrl.isNullOrBlank()) {
+                                                        AsyncImage(
+                                                            model = profile.avatarUrl,
+                                                            contentDescription = "Аватар",
+                                                            modifier = Modifier.fillMaxSize(),
+                                                            contentScale = ContentScale.Crop
+                                                        )
+                                                    } else if (profile.firstName.isNotBlank() && profile.lastName.isNotBlank()) {
+                                                        val initials = "${profile.firstName.first()}${profile.lastName.first()}"
+                                                        Text(
+                                                            text = initials,
+                                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    } else {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.AccountCircle,
+                                                            contentDescription = "Профиль",
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(26.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                                            containerColor = Color.Transparent
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    containerColor = MaterialTheme.colorScheme.surface
+                ) { paddingValues ->
+                    val topPad = if (currentTab == MainTab.AUTH) 0.dp else paddingValues.calculateTopPadding()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = topPad)
+                    ) {
+                        if (isSnowEnabled && !snowOverCards && snowMode != ru.mesh.expressive.ui.components.SnowMode.HEADER && currentTab != MainTab.AUTH) {
+                            ru.mesh.expressive.ui.components.SnowfallOverlay(
+                                mode = snowMode,
+                                shape = snowShape,
+                                customCount = snowCustomCount,
+                                customSpeed = snowCustomSpeed,
+                                customWind = snowCustomWind,
+                                customSizeScale = snowCustomSize,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+
+                        if (currentTab in dockTabs) {
+                            HorizontalPager(
+                                state = pagerState,
+                                beyondBoundsPageCount = 2,
+                                modifier = Modifier.fillMaxSize()
+                            ) { page ->
+                                val pageOffset = (
+                                    (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
+                                ).coerceIn(-1f, 1f)
+                                val absOffset = kotlin.math.abs(pageOffset)
+                                val pageScale = 1f - (absOffset * 0.035f)
+                                val pageAlpha = 1f - (absOffset * 0.25f)
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            scaleX = pageScale
+                                            scaleY = pageScale
+                                            alpha = pageAlpha
+                                        }
+                                ) {
+                                    TabScreenContent(
+                                        tab = dockTabs[page],
+                                        viewModel = viewModel,
+                                        isMonetEnabled = isMonetEnabled,
+                                        onToggleMonet = onToggleMonet
+                                    )
+                                }
+                            }
+                        } else {
+                            AnimatedContent(
+                                targetState = currentTab,
+                                transitionSpec = {
+                                    if (isBackCompleting) {
+                                        EnterTransition.None togetherWith ExitTransition.None
+                                    } else {
+                                        (fadeIn(animationSpec = spring(dampingRatio = 0.9f, stiffness = 380f)) +
+                                            scaleIn(initialScale = 0.96f, animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f))) togetherWith
+                                        (fadeOut(animationSpec = tween(180)) +
+                                            scaleOut(targetScale = 1.02f, animationSpec = tween(180)))
+                                    }
+                                },
+                                label = "SecondaryScreen"
+                            ) { tab ->
+                                TabScreenContent(
+                                    tab = tab,
+                                    viewModel = viewModel,
+                                    isMonetEnabled = isMonetEnabled,
+                                    onToggleMonet = onToggleMonet
+                                )
+                            }
+                        }
+
+                        if (currentTab != MainTab.AUTH) {
+                            val isHaptic = ru.mesh.expressive.ui.components.LocalHapticFeedbackEnabled.current
+                            val haptic = LocalHapticFeedback.current
+                            val onDockTabSelected: (MainTab) -> Unit = { tab ->
+                                if (isHaptic) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.selectTab(tab)
+                                val targetIndex = dockTabs.indexOf(tab)
+                                if (targetIndex >= 0 && pagerState.currentPage != targetIndex) {
+                                    coroutineScope.launch {
+                                        isDockClickAnimating = true
+                                        try {
+                                            pagerState.animateScrollToPage(
+                                                page = targetIndex,
+                                                animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f)
+                                            )
+                                        } finally {
+                                            isDockClickAnimating = false
+                                        }
+                                    }
+                                }
+                            }
+
+                            AnimatedContent(
+                                targetState = isSearchOpen,
+                                modifier = Modifier.align(Alignment.BottomCenter),
+                                transitionSpec = {
+                                    if (targetState) {
+                                        (fadeIn(spring(dampingRatio = 1.0f, stiffness = 1600f)) +
+                                            slideInVertically(spring(dampingRatio = 0.9f, stiffness = 700f)) { it / 2 } +
+                                            scaleIn(initialScale = 0.92f, animationSpec = spring(dampingRatio = 0.9f, stiffness = 700f))) togetherWith
+                                            (fadeOut(spring(dampingRatio = 1.0f, stiffness = 1600f)) +
+                                                slideOutVertically(spring(dampingRatio = 0.9f, stiffness = 700f)) { it / 3 } +
+                                                scaleOut(targetScale = 0.94f, animationSpec = spring(dampingRatio = 0.9f, stiffness = 700f)))
+                                    } else {
+                                        (fadeIn(spring(dampingRatio = 1.0f, stiffness = 1600f)) +
+                                            slideInVertically(spring(dampingRatio = 0.9f, stiffness = 700f)) { it / 3 } +
+                                            scaleIn(initialScale = 0.94f, animationSpec = spring(dampingRatio = 0.9f, stiffness = 700f))) togetherWith
+                                            (fadeOut(spring(dampingRatio = 1.0f, stiffness = 1600f)) +
+                                                slideOutVertically(spring(dampingRatio = 0.9f, stiffness = 700f)) { it / 2 } +
+                                                scaleOut(targetScale = 0.92f, animationSpec = spring(dampingRatio = 0.9f, stiffness = 700f)))
+                                    }
+                                },
+                                label = "dock_search_morph"
+                            ) { searchActive ->
+                                if (searchActive) {
+                                    val liveCircles by viewModel.circleSearchResults.collectAsState()
+                                    val liveAeGroups by viewModel.aeGroups.collectAsState()
+                                    LaunchedEffect(searchQuery) {
+                                        val trimmed = searchQuery.trim()
+                                        val cleanedId = trimmed.removePrefix("#").removePrefix("id:").removePrefix("ID:").trim()
+                                        val isNumericId = cleanedId.toLongOrNull() != null && cleanedId.length >= 4
+                                        if (trimmed.length >= 3 || isNumericId) {
+                                            kotlinx.coroutines.delay(350)
+                                            viewModel.searchCircles(trimmed)
+                                        }
+                                    }
+                                    val searchResults = remember(searchQuery, liveCircles, liveAeGroups) {
+                                        viewModel.searchApp(searchQuery).map { r ->
+                                            ru.mesh.expressive.ui.components.DockSearchResultMinimal(
+                                                id = r.id,
+                                                title = r.title,
+                                                subtitle = r.subtitle,
+                                                targetTab = r.targetTab,
+                                                icon = ru.mesh.expressive.ui.components.mainTabMeta(r.targetTab).first,
+                                                payload = r
+                                            )
+                                        }
+                                    }
+                                    ru.mesh.expressive.ui.components.DockSearchBar(
+                                        query = searchQuery,
+                                        onQueryChange = { searchQuery = it },
+                                        results = searchResults,
+                                        onResultClick = { result ->
+                                            isSearchOpen = false
+                                            searchQuery = ""
+                                            val fullResult = result.payload as? ru.mesh.expressive.ui.viewmodel.DockSearchResult
+                                            if (fullResult != null) {
+                                                viewModel.navigateFromSearch(fullResult)
+                                                val idx = dockTabs.indexOf(fullResult.targetTab)
+                                                if (idx >= 0 && pagerState.currentPage != idx) {
+                                                    coroutineScope.launch { pagerState.scrollToPage(idx) }
+                                                }
+                                            } else {
+                                                onDockTabSelected(result.targetTab)
+                                            }
+                                        },
+                                        onDismiss = {
+                                            isSearchOpen = false
+                                            searchQuery = ""
+                                        }
+                                    )
+                                } else if (dockStyle == "CAPSULE") {
+                                    val effectiveRightAction = when (searchPlacement) {
+                                        "DOCK" -> "SEARCH"
+                                        else -> if (dockRightAction == "SEARCH") "NONE" else dockRightAction
+                                    }
+                                    ru.mesh.expressive.ui.components.ExpressiveCapsuleDock(
+                                        currentTab = currentTab,
+                                        tabs = dockTabs,
+                                        onTabSelected = onDockTabSelected,
+                                        rightAction = effectiveRightAction,
+                                        onRightActionClick = {
+                                            when (effectiveRightAction) {
+                                                "SETTINGS" -> viewModel.selectTab(MainTab.SETTINGS)
+                                                "SEARCH" -> {
+                                                    searchQuery = ""
+                                                    isSearchOpen = true
+                                                }
+                                                "DRAWER" -> coroutineScope.launch { drawerState.open() }
+                                            }
+                                        },
+                                        modifier = Modifier.onGloballyPositioned { dockTargetRect = it.boundsInRoot() }
+                                    )
+                                } else {
+                                    ExpressiveFloatingDock(
+                                        currentTab = currentTab,
+                                        tabs = dockTabs,
+                                        onTabSelected = onDockTabSelected,
+                                        onSearchClick = if (searchPlacement == "DOCK") {
+                                            {
+                                                searchQuery = ""
+                                                isSearchOpen = true
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        modifier = Modifier.onGloballyPositioned { dockTargetRect = it.boundsInRoot() }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (isSnowEnabled && snowOverCards && snowMode != ru.mesh.expressive.ui.components.SnowMode.HEADER && currentTab != MainTab.AUTH) {
                     ru.mesh.expressive.ui.components.SnowfallOverlay(
                         mode = snowMode,
                         shape = snowShape,
@@ -1047,233 +1223,22 @@ fun MeshMainApp(
                         customSpeed = snowCustomSpeed,
                         customWind = snowCustomWind,
                         customSizeScale = snowCustomSize,
+                        alphaMultiplier = 0.45f,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
-                if (currentTab in dockTabs) {
-                    HorizontalPager(
-                        state = pagerState,
-                        beyondBoundsPageCount = 3,
-                        modifier = Modifier.fillMaxSize()
-                    ) { page ->
-                        when (dockTabs.getOrNull(page)) {
-                            MainTab.DASHBOARD -> DashboardScreen(
-                                viewModel = viewModel,
-                                onNavigate = { viewModel.selectTab(it) }
-                            )
-                            MainTab.SCHEDULE -> ScheduleScreen(viewModel = viewModel)
-                            MainTab.HOMEWORK -> HomeworkScreen(viewModel = viewModel)
-                            MainTab.MARKS -> MarksScreen(viewModel = viewModel)
-                            MainTab.EXAMS -> PortfolioScreen(viewModel = viewModel, initialTabIndex = 3)
-                            MainTab.PORTFOLIO -> PortfolioScreen(viewModel = viewModel)
-                            MainTab.GIFTS -> GiftsScreen(viewModel = viewModel)
-                            MainTab.CLASSMATES -> ClassmatesScreen(viewModel = viewModel)
-                            MainTab.CIRCLES -> CirclesScreen(viewModel = viewModel)
-                            MainTab.SOFT_SKILLS -> SoftSkillsScreen(viewModel = viewModel)
-                            MainTab.RATING -> RatingScreen(viewModel = viewModel)
-                            MainTab.ATTENDANCE -> AttendanceScreen(viewModel = viewModel)
-                            MainTab.MEALS -> MealsScreen(viewModel = viewModel)
-                            MainTab.EVENTS_FEED -> EventsFeedScreen(viewModel = viewModel)
-                            MainTab.GRADEBOOK -> GradebookScreen(viewModel = viewModel)
-                            MainTab.STUDENT_CARD -> StudentCardScreen(viewModel = viewModel)
-                            MainTab.SETTINGS -> SettingsScreen(
-                                viewModel = viewModel,
-                                isMonetEnabled = isMonetEnabled,
-                                onToggleMonet = onToggleMonet,
-                                onNavigateToAuth = { viewModel.selectTab(MainTab.AUTH) }
-                            )
-                            else -> {}
-                        }
-                    }
-                } else {
-                    AnimatedContent(
-                        targetState = currentTab,
-                        transitionSpec = {
-                            if (isBackCompleting) {
-                                EnterTransition.None togetherWith ExitTransition.None
-                            } else {
-                                fadeIn(animationSpec = androidx.compose.animation.core.spring(stiffness = 500f)) togetherWith
-                                fadeOut(animationSpec = androidx.compose.animation.core.spring(stiffness = 500f))
-                            }
-                        },
-                        label = "SecondaryScreen"
-                    ) { tab ->
-                        when (tab) {
-                            MainTab.EXAMS -> PortfolioScreen(viewModel = viewModel, initialTabIndex = 3)
-                            MainTab.PORTFOLIO -> PortfolioScreen(viewModel = viewModel)
-                            MainTab.GIFTS -> GiftsScreen(viewModel = viewModel)
-                            MainTab.CLASSMATES -> ClassmatesScreen(viewModel = viewModel)
-                            MainTab.CIRCLES -> CirclesScreen(viewModel = viewModel)
-                            MainTab.SOFT_SKILLS -> SoftSkillsScreen(viewModel = viewModel)
-                            MainTab.RATING -> RatingScreen(viewModel = viewModel)
-                            MainTab.ATTENDANCE -> AttendanceScreen(viewModel = viewModel)
-                            MainTab.MEALS -> MealsScreen(viewModel = viewModel)
-                            MainTab.EVENTS_FEED -> EventsFeedScreen(viewModel = viewModel)
-                            MainTab.GRADEBOOK -> GradebookScreen(viewModel = viewModel)
-                            MainTab.STUDENT_CARD -> StudentCardScreen(viewModel = viewModel)
-                            MainTab.AUTH -> AuthScreen(
-                                viewModel = viewModel,
-                                onAuthSuccess = { viewModel.selectTab(MainTab.DASHBOARD) }
-                            )
-                            MainTab.SETTINGS -> SettingsScreen(
-                                viewModel = viewModel,
-                                isMonetEnabled = isMonetEnabled,
-                                onToggleMonet = onToggleMonet,
-                                onNavigateToAuth = { viewModel.selectTab(MainTab.AUTH) }
-                            )
-                            else -> {}
-                        }
-                    }
-                }
+            }
 
-                if (currentTab != MainTab.AUTH) {
-                    val isHaptic = ru.mesh.expressive.ui.components.LocalHapticFeedbackEnabled.current
-                    val haptic = LocalHapticFeedback.current
-                    val onDockTabSelected: (MainTab) -> Unit = { tab ->
-                        if (isHaptic) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        viewModel.selectTab(tab)
-                        val targetIndex = dockTabs.indexOf(tab)
-                        if (targetIndex >= 0 && pagerState.currentPage != targetIndex) {
-                            coroutineScope.launch {
-                                pagerState.scrollToPage(targetIndex)
-                            }
-                        }
-                    }
-                    androidx.compose.animation.AnimatedContent(
-                        targetState = isSearchOpen,
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                        transitionSpec = {
-                            if (targetState) {
-                                (fadeIn(spring(dampingRatio = 1.0f, stiffness = 1600f)) +
-                                    slideInVertically(spring(dampingRatio = 0.9f, stiffness = 700f)) { it / 2 } +
-                                    androidx.compose.animation.scaleIn(initialScale = 0.92f, animationSpec = spring(dampingRatio = 0.9f, stiffness = 700f))) togetherWith
-                                    (fadeOut(spring(dampingRatio = 1.0f, stiffness = 1600f)) +
-                                        slideOutVertically(spring(dampingRatio = 0.9f, stiffness = 700f)) { it / 3 } +
-                                        androidx.compose.animation.scaleOut(targetScale = 0.94f, animationSpec = spring(dampingRatio = 0.9f, stiffness = 700f)))
-                            } else {
-                                (fadeIn(spring(dampingRatio = 1.0f, stiffness = 1600f)) +
-                                    slideInVertically(spring(dampingRatio = 0.9f, stiffness = 700f)) { it / 3 } +
-                                    androidx.compose.animation.scaleIn(initialScale = 0.94f, animationSpec = spring(dampingRatio = 0.9f, stiffness = 700f))) togetherWith
-                                    (fadeOut(spring(dampingRatio = 1.0f, stiffness = 1600f)) +
-                                        slideOutVertically(spring(dampingRatio = 0.9f, stiffness = 700f)) { it / 2 } +
-                                        androidx.compose.animation.scaleOut(targetScale = 0.92f, animationSpec = spring(dampingRatio = 0.9f, stiffness = 700f)))
-                            }
-                        },
-                        label = "dock_search_morph"
-                    ) { searchActive ->
-                        if (searchActive) {
-                            val liveCircles by viewModel.circleSearchResults.collectAsState()
-                            val liveAeGroups by viewModel.aeGroups.collectAsState()
-                            LaunchedEffect(searchQuery) {
-                                val trimmed = searchQuery.trim()
-                                val cleanedId = trimmed.removePrefix("#").removePrefix("id:").removePrefix("ID:").trim()
-                                val isNumericId = cleanedId.toLongOrNull() != null && cleanedId.length >= 4
-                                if (trimmed.length >= 3 || isNumericId) {
-                                    kotlinx.coroutines.delay(350)
-                                    viewModel.searchCircles(trimmed)
-                                }
-                            }
-                            val searchResults = remember(searchQuery, liveCircles, liveAeGroups) {
-                                viewModel.searchApp(searchQuery).map { r ->
-                                    ru.mesh.expressive.ui.components.DockSearchResultMinimal(
-                                        id = r.id,
-                                        title = r.title,
-                                        subtitle = r.subtitle,
-                                        targetTab = r.targetTab,
-                                        icon = ru.mesh.expressive.ui.components.mainTabMeta(r.targetTab).first,
-                                        payload = r
-                                    )
-                                }
-                            }
-                            ru.mesh.expressive.ui.components.DockSearchBar(
-                                query = searchQuery,
-                                onQueryChange = { searchQuery = it },
-                                results = searchResults,
-                                onResultClick = { result ->
-                                    isSearchOpen = false
-                                    searchQuery = ""
-                                    val fullResult = result.payload as? ru.mesh.expressive.ui.viewmodel.DockSearchResult
-                                    if (fullResult != null) {
-                                        viewModel.navigateFromSearch(fullResult)
-                                        val idx = dockTabs.indexOf(fullResult.targetTab)
-                                        if (idx >= 0 && pagerState.currentPage != idx) {
-                                            coroutineScope.launch { pagerState.scrollToPage(idx) }
-                                        }
-                                    } else {
-                                        onDockTabSelected(result.targetTab)
-                                    }
-                                },
-                                onDismiss = {
-                                    isSearchOpen = false
-                                    searchQuery = ""
-                                }
-                            )
-                        } else if (dockStyle == "CAPSULE") {
-                            val effectiveRightAction = when (searchPlacement) {
-                                "DOCK" -> "SEARCH"
-                                else -> if (dockRightAction == "SEARCH") "NONE" else dockRightAction
-                            }
-                            ru.mesh.expressive.ui.components.ExpressiveCapsuleDock(
-                                currentTab = currentTab,
-                                tabs = dockTabs,
-                                onTabSelected = onDockTabSelected,
-                                rightAction = effectiveRightAction,
-                                onRightActionClick = {
-                                    when (effectiveRightAction) {
-                                        "SETTINGS" -> viewModel.selectTab(MainTab.SETTINGS)
-                                        "SEARCH" -> {
-                                            searchQuery = ""
-                                            isSearchOpen = true
-                                        }
-                                        "DRAWER" -> coroutineScope.launch { drawerState.open() }
-                                    }
-                                },
-                                modifier = Modifier.onGloballyPositioned { dockTargetRect = it.boundsInRoot() }
-                            )
-                        } else {
-                            ExpressiveFloatingDock(
-                                currentTab = currentTab,
-                                tabs = dockTabs,
-                                onTabSelected = onDockTabSelected,
-                                onSearchClick = if (searchPlacement == "DOCK") {
-                                    {
-                                        searchQuery = ""
-                                        isSearchOpen = true
-                                    }
-                                } else {
-                                    null
-                                },
-                                modifier = Modifier.onGloballyPositioned { dockTargetRect = it.boundsInRoot() }
-                            )
-                        }
-                    }
+            if (hasModalScreen && !hasTransparentWallpaper) {
+                val modalScrimAlpha = (0.28f * (1f - slideFraction)).coerceIn(0f, 0.28f)
+                if (modalScrimAlpha > 0.005f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = modalScrimAlpha))
+                    )
                 }
             }
-        }
-        if (isSnowEnabled && snowOverCards && snowMode != ru.mesh.expressive.ui.components.SnowMode.HEADER && currentTab != MainTab.AUTH) {
-            ru.mesh.expressive.ui.components.SnowfallOverlay(
-                mode = snowMode,
-                shape = snowShape,
-                customCount = snowCustomCount,
-                customSpeed = snowCustomSpeed,
-                customWind = snowCustomWind,
-                customSizeScale = snowCustomSize,
-                alphaMultiplier = 0.45f,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-        }
-
-        if (hasModalScreen && !hasTransparentWallpaper) {
-            val modalScrimAlpha = (0.28f * (1f - slideFraction)).coerceIn(0f, 0.28f)
-            if (modalScrimAlpha > 0.005f) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = modalScrimAlpha))
-                )
-            }
-        }
         }
 
         val modalPredictiveModifier = if ((predictiveBackProgress > 0f || isBackCompleting) && hasModalScreen) {
@@ -1508,9 +1473,9 @@ fun ExpressiveFloatingDock(
     var dockWidth by remember { mutableFloatStateOf(0f) }
     var isDragging by remember { mutableStateOf(false) }
 
-    val spatialSpring = remember { spring<Float>(dampingRatio = 0.85f, stiffness = 500f) }
-    val dpSpring = remember { spring<androidx.compose.ui.unit.Dp>(dampingRatio = 0.85f, stiffness = 500f) }
-    val colorSpring = remember { spring<Color>(dampingRatio = 1f, stiffness = 900f) }
+    val spatialSpring = remember { spring<Float>(dampingRatio = 0.78f, stiffness = 380f) }
+    val dpSpring = remember { spring<androidx.compose.ui.unit.Dp>(dampingRatio = 0.78f, stiffness = 380f) }
+    val colorSpring = remember { spring<Color>(dampingRatio = 0.95f, stiffness = 450f) }
 
     Box(
         modifier = modifier
@@ -1522,8 +1487,8 @@ fun ExpressiveFloatingDock(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(56.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                .height(58.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
@@ -1549,7 +1514,7 @@ fun ExpressiveFloatingDock(
                                     val dx = change.position.x - touchStartX
                                     val uptime = change.uptimeMillis - down.uptimeMillis
 
-                                    if (!dragActive && (uptime > 150L || kotlin.math.abs(dx) > dragThresholdPx)) {
+                                    if (!dragActive && (uptime > 140L || kotlin.math.abs(dx) > dragThresholdPx)) {
                                         dragActive = true
                                         isDragging = true
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1576,7 +1541,7 @@ fun ExpressiveFloatingDock(
                             }
                         }
                     },
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 tabEntries.forEachIndexed { index, (tab, icons, label) ->
@@ -1585,17 +1550,17 @@ fun ExpressiveFloatingDock(
                     val isLast = index == tabEntries.lastIndex
 
                     val segmentWeight by animateFloatAsState(
-                        targetValue = if (isSelected) 2.1f else 1f,
+                        targetValue = if (isSelected) 2.25f else 1f,
                         animationSpec = spatialSpring,
                         label = "dockWeight_$index"
                     )
                     val startRadius by animateDpAsState(
-                        targetValue = if (isSelected || isFirst) 28.dp else 12.dp,
+                        targetValue = if (isSelected || isFirst) 29.dp else 14.dp,
                         animationSpec = dpSpring,
                         label = "dockStartRadius_$index"
                     )
                     val endRadius by animateDpAsState(
-                        targetValue = if (isSelected || (isLast && onSearchClick == null)) 28.dp else 12.dp,
+                        targetValue = if (isSelected || (isLast && onSearchClick == null)) 29.dp else 14.dp,
                         animationSpec = dpSpring,
                         label = "dockEndRadius_$index"
                     )
@@ -1603,7 +1568,7 @@ fun ExpressiveFloatingDock(
                         targetValue = if (isSelected) {
                             MaterialTheme.colorScheme.primary
                         } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
+                            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
                         },
                         animationSpec = colorSpring,
                         label = "dockBg_$index"
@@ -1617,19 +1582,37 @@ fun ExpressiveFloatingDock(
                         animationSpec = colorSpring,
                         label = "dockFg_$index"
                     )
+                    val borderColor by animateColorAsState(
+                        targetValue = if (isSelected) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+                        },
+                        animationSpec = colorSpring,
+                        label = "dockBorder_$index"
+                    )
                     val shadowElevation by animateDpAsState(
                         targetValue = when {
-                            isSelected && isDragging -> 8.dp
-                            isSelected -> 4.dp
-                            else -> 1.dp
+                            isSelected && isDragging -> 10.dp
+                            isSelected -> 6.dp
+                            else -> 2.dp
                         },
                         animationSpec = dpSpring,
                         label = "dockElev_$index"
                     )
                     val activeScale by animateFloatAsState(
-                        targetValue = if (isSelected && isDragging) 1.04f else 1f,
+                        targetValue = when {
+                            isSelected && isDragging -> 1.05f
+                            isSelected -> 1.01f
+                            else -> 0.98f
+                        },
                         animationSpec = spatialSpring,
                         label = "dockScale_$index"
+                    )
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (isSelected) 1.08f else 1f,
+                        animationSpec = spatialSpring,
+                        label = "dockIconScale_$index"
                     )
 
                     val segmentShape = RoundedCornerShape(
@@ -1651,6 +1634,7 @@ fun ExpressiveFloatingDock(
                             .clickable { onTabSelected(tab) },
                         shape = segmentShape,
                         color = containerColor,
+                        border = BorderStroke(1.dp, borderColor),
                         shadowElevation = shadowElevation
                     ) {
                         Box(
@@ -1666,14 +1650,19 @@ fun ExpressiveFloatingDock(
                                     imageVector = if (isSelected) icons.first else icons.second,
                                     contentDescription = label,
                                     tint = contentColor,
-                                    modifier = Modifier.size(if (isSelected) 20.dp else 22.dp)
+                                    modifier = Modifier
+                                        .size(if (isSelected) 20.dp else 22.dp)
+                                        .graphicsLayer {
+                                            scaleX = iconScale
+                                            scaleY = iconScale
+                                        }
                                 )
                                 AnimatedVisibility(
                                     visible = isSelected,
-                                    enter = fadeIn(animationSpec = spring(dampingRatio = 1f, stiffness = 1600f)) +
-                                        expandHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 700f)),
-                                    exit = fadeOut(animationSpec = spring(dampingRatio = 1f, stiffness = 1600f)) +
-                                        shrinkHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 700f))
+                                    enter = fadeIn(animationSpec = tween(200, delayMillis = 40)) +
+                                        expandHorizontally(animationSpec = spring(dampingRatio = 0.8f, stiffness = 420f)),
+                                    exit = fadeOut(animationSpec = tween(140)) +
+                                        shrinkHorizontally(animationSpec = spring(dampingRatio = 0.85f, stiffness = 480f))
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Spacer(modifier = Modifier.width(6.dp))
@@ -1695,10 +1684,10 @@ fun ExpressiveFloatingDock(
 
             if (onSearchClick != null) {
                 val searchShape = RoundedCornerShape(
-                    topStart = 12.dp,
-                    bottomStart = 12.dp,
-                    topEnd = 28.dp,
-                    bottomEnd = 28.dp
+                    topStart = 14.dp,
+                    bottomStart = 14.dp,
+                    topEnd = 29.dp,
+                    bottomEnd = 29.dp
                 )
                 Surface(
                     onClick = {
@@ -1706,11 +1695,15 @@ fun ExpressiveFloatingDock(
                         onSearchClick()
                     },
                     modifier = Modifier
-                        .width(54.dp)
+                        .width(56.dp)
                         .fillMaxHeight(),
                     shape = searchShape,
                     color = MaterialTheme.colorScheme.secondaryContainer,
-                    shadowElevation = 2.dp
+                    border = BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+                    ),
+                    shadowElevation = 3.dp
                 ) {
                     Box(
                         modifier = Modifier.fillMaxSize(),
@@ -1727,269 +1720,4 @@ fun ExpressiveFloatingDock(
             }
         }
     }
-}
-
-@androidx.compose.ui.tooling.preview.Preview(showBackground = true, widthDp = 412, heightDp = 390)
-@Composable
-fun ExpressiveDockRedesignPreview() {
-    val greenMonet = darkColorScheme(
-        primary = Color(0xFF8CD6A4),
-        onPrimary = Color(0xFF00391D),
-        primaryContainer = Color(0xFF0A522D),
-        onPrimaryContainer = Color(0xFFA7F3BF),
-        secondaryContainer = Color(0xFF284D37),
-        onSecondaryContainer = Color(0xFFC6EBD0),
-        background = Color(0xFF111411),
-        surface = Color(0xFF111411),
-        onSurface = Color(0xFFE1E3DF),
-        onSurfaceVariant = Color(0xFFC1C9C0),
-        surfaceContainer = Color(0xFF1D211D),
-        surfaceContainerHigh = Color(0xFF232823),
-        surfaceContainerHighest = Color(0xFF2F352F),
-        outlineVariant = Color(0xFF414942),
-        error = Color(0xFFFFB4AB),
-        onError = Color(0xFF690005)
-    )
-    MaterialTheme(colorScheme = greenMonet) {
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = MaterialTheme.colorScheme.background
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 16.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                // Вариант 1: M3 Expressive Expanding Pill Dock
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Вариант 1: Капсула с раскрытием активного таба",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(62.dp),
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shadowElevation = 6.dp,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.height(46.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 18.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(Icons.Rounded.CalendarToday, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(20.dp))
-                                    Text("Расписание", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                                }
-                            }
-                            IconButton(onClick = {}) {
-                                Icon(Icons.Rounded.Home, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Box {
-                                IconButton(onClick = {}) {
-                                    Icon(Icons.Rounded.EditNote, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(top = 8.dp, end = 8.dp)
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary)
-                                )
-                            }
-                            IconButton(onClick = {}) {
-                                Icon(Icons.Rounded.Grade, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                }
-
-                // Вариант 2: Сбалансированная капсула (все подписи)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Вариант 2: Сбалансированная капсула (все подписи)",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(68.dp),
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shadowElevation = 6.dp,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            val items = listOf(
-                                Triple("Главная", Icons.Rounded.Home, false),
-                                Triple("Уроки", Icons.Rounded.CalendarToday, true),
-                                Triple("ДЗ", Icons.Rounded.EditNote, false),
-                                Triple("Оценки", Icons.Rounded.Grade, false)
-                            )
-                            items.forEach { (label, icon, active) ->
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .height(30.dp)
-                                            .width(56.dp)
-                                            .clip(CircleShape)
-                                            .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = icon,
-                                            contentDescription = null,
-                                            tint = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(3.dp))
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Вариант 3: M3 Expressive Morphing Connected Dock (без общей оболочки, зазор 4dp, морфинг углов и цвета)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Вариант 3: M3 Connected Morphing Dock (сегменты + бейджи)",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(56.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // Главная (внешний левый край 28dp, внутренний 12dp)
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight(),
-                            shape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp, topEnd = 12.dp, bottomEnd = 12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Rounded.Home, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
-                            }
-                        }
-                        // Активный таб — полная пилюля в primary + onPrimary (расширенный)
-                        Surface(
-                            modifier = Modifier
-                                .weight(2.1f)
-                                .fillMaxHeight(),
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary,
-                            shadowElevation = 4.dp
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                Icon(Icons.Rounded.CalendarToday, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(20.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Уроки", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary, maxLines = 1)
-                            }
-                        }
-                        // Задания (внутренний 12dp + бейдж)
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight(),
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Rounded.EditNote, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(top = 8.dp, end = 10.dp)
-                                        .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
-                                        Text("3", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onError)
-                                    }
-                                }
-                            }
-                        }
-                        // Оценки (внешний правый край 28dp, внутренний 12dp)
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight(),
-                            shape = RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp, topEnd = 28.dp, bottomEnd = 28.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Rounded.Grade, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@androidx.compose.ui.tooling.preview.Preview(showBackground = true, widthDp = 412, uiMode = android.content.res.Configuration.UI_MODE_NIGHT_YES)
-@Composable
-fun SegmentedDockWithSearchPreview() {
-    ru.mesh.expressive.ui.theme.MeshExpressiveTheme(darkTheme = true, dynamicColor = false) {
-        Surface(color = MaterialTheme.colorScheme.surface) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ExpressiveFloatingDock(
-                    currentTab = MainTab.DASHBOARD,
-                    onTabSelected = {},
-                    onSearchClick = {}
-                )
-                ExpressiveFloatingDock(
-                    currentTab = MainTab.HOMEWORK,
-                    onTabSelected = {},
-                    onSearchClick = {}
-                )
-            }
-        }
-    }
-}
+} 
